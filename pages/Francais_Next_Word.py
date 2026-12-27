@@ -19,8 +19,8 @@ appliquer_theme_vert_nuit_or()
 MODEL_LOCAL_PATH = "models/francais_lstm/modele_lstm_french.keras"
 MODEL_HF_FILENAME = "francais_lstm/modele_lstm_french.keras"
 TOKENIZER_CANDIDATES = [
-    "models/francais_lstm/tokenizer.pkl",
-    "models/francais_lstm/tokenizer_french.pkl",
+    "models/francais_lstm/tokenizer_frech.pkl",
+    "models/francais_lstm/tokenizer_french.json",
 ]
 
 

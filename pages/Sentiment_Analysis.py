@@ -19,8 +19,8 @@ appliquer_theme_vert_nuit_or()
 MODEL_LOCAL_PATH = "models/sentiment_dl/b_rnn_modele.keras"
 MODEL_HF_FILENAME = "sentiment_dl/b_rnn_modele.keras"
 TOKENIZER_CANDIDATES = [
-    "models/sentiment_dl/tokenizer.pkl",
-    "models/sentiment_dl/tokenizer_sentiment.pkl",
+    "models/sentiment_dl/tokenizer_frech_tweets.pkl",
+    "models/sentiment_dl/tokenizer_french_tweets.json",
 ]
 
 

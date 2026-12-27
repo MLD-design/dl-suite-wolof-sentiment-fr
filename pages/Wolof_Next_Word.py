@@ -19,8 +19,8 @@ appliquer_theme_vert_nuit_or()
 MODEL_LOCAL_PATH = "models/wolof_lstm/modele_lstm.keras"
 MODEL_HF_FILENAME = "wolof_lstm/modele_lstm.keras"
 TOKENIZER_CANDIDATES = [
-    "models/wolof_lstm/tokenizer.pkl",
-    "models/wolof_lstm/tokenizer_wolof.pkl",
+    "models/wolof_lstm/tokenizer_v2.pkl",
+    "models/wolof_lstm/tokenizer_v2.json",
 ]
 
 
