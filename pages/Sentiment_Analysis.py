@@ -1,6 +1,6 @@
 import importlib
+import inspect
 import json
-import os
 import pickle
 import sys
 from pathlib import Path
@@ -13,15 +13,15 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from ui_theme import apply_theme, badge, card_close, card_open, hero
-
 st.set_page_config(
     page_title="Analyse de Sentiments — Suite DL",
     page_icon="💬",
     layout="wide",
 )
 
-apply_theme()
+from ui_theme import afficher_banniere, appliquer_theme_vert_nuit_or
+
+appliquer_theme_vert_nuit_or()
 
 HF_REPO_ID = "MouhamadouLamineDiouf/dl-suite-wolof-sentiment-fr-models"
 MODEL_HF_FILENAME = "sentiment_dl/b_rnn_modele.keras"
@@ -37,6 +37,29 @@ EXEMPLES_TWEETS = {
     "Négatif": "Vraiment nul, ça bug encore et personne ne répond au support.",
     "Nuancé / Ironie": "Ouais génial, encore deux heures de retard ce matin...",
 }
+
+
+def render_banner(titre: str, sous_titre: str, badge_texte: str = "SENTIMENT • RNN"):
+    """Adapte l'appel à afficher_banniere selon sa signature réelle."""
+    try:
+        sig = inspect.signature(afficher_banniere)
+        params = list(sig.parameters.keys())
+        kwargs = {}
+        for name in params:
+            if name in ("titre", "title"):
+                kwargs[name] = titre
+            elif name in ("sous_titre", "subtitle", "description"):
+                kwargs[name] = sous_titre
+            elif name in ("badge", "tag", "etiquette"):
+                kwargs[name] = badge_texte
+        if kwargs:
+            afficher_banniere(**kwargs)
+            return
+        afficher_banniere(titre, sous_titre)
+    except Exception:
+        st.caption(badge_texte)
+        st.title(titre)
+        st.write(sous_titre)
 
 
 class JsonTokenizerWrapper:
@@ -94,7 +117,6 @@ def load_sentiment_model():
             local_fallback=MODEL_LOCAL_PATH,
         )
 
-    # Fallback si le module expose un autre nom de fonction
     for attr in ("load_model_from_hf", "load_model", "download_and_load_model"):
         if hasattr(loader_mod, attr):
             fn = getattr(loader_mod, attr)
@@ -182,10 +204,10 @@ def analyser_sentiment(
     }
 
 
-hero(
-    tag="SENTIMENT • RNN",
-    title="Analyse de Sentiments — Tweets FR",
-    subtitle="Modèle récurrent chargé depuis Hugging Face Hub avec padding 'pre' aligné sur l'entraînement.",
+render_banner(
+    titre="Analyse de Sentiments — Tweets FR",
+    sous_titre="Modèle récurrent chargé depuis Hugging Face Hub avec padding 'pre' aligné sur l'entraînement.",
+    badge_texte="SENTIMENT • RNN",
 )
 
 tokenizer, tok_path = load_tokenizer()
@@ -212,21 +234,21 @@ with st.sidebar:
     st.caption(f"Tokenizer : `{tok_path}`")
     st.caption(f"Longueur max détectée : `{maxlen}`")
 
-card_open("Texte à analyser")
-st.markdown("**Exemples rapides (tweets FR) :**")
-cols = st.columns(len(EXEMPLES_TWEETS))
-for col, (titre, exemple) in zip(cols, EXEMPLES_TWEETS.items()):
-    if col.button(titre, use_container_width=True):
-        st.session_state["sentiment_texte"] = exemple
+with st.container(border=True):
+    st.subheader("Texte à analyser")
+    st.markdown("**Exemples rapides (tweets FR) :**")
+    cols = st.columns(len(EXEMPLES_TWEETS))
+    for col, (titre, exemple) in zip(cols, EXEMPLES_TWEETS.items()):
+        if col.button(titre, use_container_width=True):
+            st.session_state["sentiment_texte"] = exemple
 
-texte = st.text_area(
-    "Saisis un tweet ou un commentaire en français",
-    key="sentiment_texte",
-    height=120,
-)
+    texte = st.text_area(
+        "Saisis un tweet ou un commentaire en français",
+        key="sentiment_texte",
+        height=120,
+    )
 
-analyser_btn = st.button("Analyser le sentiment", type="primary", use_container_width=True)
-card_close()
+    analyser_btn = st.button("Analyser le sentiment", type="primary", use_container_width=True)
 
 if analyser_btn:
     if not texte.strip():
@@ -241,14 +263,14 @@ if analyser_btn:
             inverser_classes=inverser_classes,
         )
 
-        card_open("Résultat")
-        badge(f"{res['label'].upper()} • {res['confiance'] * 100:.1f}%")
-        c1, c2 = st.columns(2)
-        c1.metric("Score Positif", f"{res['score_pos'] * 100:.1f}%")
-        c2.metric("Score Négatif", f"{res['score_neg'] * 100:.1f}%")
+        with st.container(border=True):
+            st.subheader("Résultat")
+            st.markdown(f"**{res['label'].upper()} • {res['confiance'] * 100:.1f}%**")
+            c1, c2 = st.columns(2)
+            c1.metric("Score Positif", f"{res['score_pos'] * 100:.1f}%")
+            c2.metric("Score Négatif", f"{res['score_neg'] * 100:.1f}%")
 
-        if afficher_debug:
-            st.caption(
-                f"Debug — tokens reconnus : {res['seq_len']} | input_shape : {model.input_shape} | raw : {res['raw']}"
-            )
-        card_close()
+            if afficher_debug:
+                st.caption(
+                    f"Debug — tokens reconnus : {res['seq_len']} | input_shape : {model.input_shape} | raw : {res['raw']}"
+                )
