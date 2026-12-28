@@ -1,11 +1,18 @@
+import importlib
 import json
 import os
 import pickle
+import sys
+from pathlib import Path
+
 import numpy as np
 import streamlit as st
 from tensorflow.keras.preprocessing.sequence import pad_sequences
 
-from model_loader import load_keras_model
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 from ui_theme import apply_theme, badge, card_close, card_open, hero
 
 st.set_page_config(
@@ -64,13 +71,14 @@ class JsonTokenizerWrapper:
 @st.cache_resource(show_spinner="Chargement du tokenizer...")
 def load_tokenizer():
     for path in TOKENIZER_CANDIDATES:
-        if not os.path.exists(path):
+        full_path = ROOT_DIR / path
+        if not full_path.exists():
             continue
         if path.endswith(".pkl"):
-            with open(path, "rb") as f:
+            with open(full_path, "rb") as f:
                 return pickle.load(f), path
         if path.endswith(".json"):
-            with open(path, "r", encoding="utf-8") as f:
+            with open(full_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             return JsonTokenizerWrapper(data), path
     return None, None
@@ -78,11 +86,36 @@ def load_tokenizer():
 
 @st.cache_resource(show_spinner="Téléchargement et chargement du modèle RNN...")
 def load_sentiment_model():
-    return load_keras_model(
-        repo_id=HF_REPO_ID,
-        filename=MODEL_HF_FILENAME,
-        local_fallback=MODEL_LOCAL_PATH,
-    )
+    loader_mod = importlib.import_module("model_loader")
+    if hasattr(loader_mod, "load_keras_model"):
+        return loader_mod.load_keras_model(
+            repo_id=HF_REPO_ID,
+            filename=MODEL_HF_FILENAME,
+            local_fallback=MODEL_LOCAL_PATH,
+        )
+
+    # Fallback si le module expose un autre nom de fonction
+    for attr in ("load_model_from_hf", "load_model", "download_and_load_model"):
+        if hasattr(loader_mod, attr):
+            fn = getattr(loader_mod, attr)
+            try:
+                return fn(
+                    repo_id=HF_REPO_ID,
+                    filename=MODEL_HF_FILENAME,
+                    local_fallback=MODEL_LOCAL_PATH,
+                )
+            except TypeError:
+                return fn(MODEL_HF_FILENAME)
+
+    from huggingface_hub import hf_hub_download
+    from tensorflow.keras.models import load_model as keras_load_model
+
+    local_full = ROOT_DIR / MODEL_LOCAL_PATH
+    if local_full.exists():
+        return keras_load_model(str(local_full))
+
+    downloaded = hf_hub_download(repo_id=HF_REPO_ID, filename=MODEL_HF_FILENAME)
+    return keras_load_model(downloaded)
 
 
 def infer_maxlen(model, default_maxlen: int = 50) -> int:
@@ -94,7 +127,14 @@ def infer_maxlen(model, default_maxlen: int = 50) -> int:
     return default_maxlen
 
 
-def analyser_sentiment(texte: str, model, tokenizer, maxlen: int, seuil_pos: float = 0.5, inverser_classes: bool = False):
+def analyser_sentiment(
+    texte: str,
+    model,
+    tokenizer,
+    maxlen: int,
+    seuil_pos: float = 0.5,
+    inverser_classes: bool = False,
+):
     seq = tokenizer.texts_to_sequences([texte])
     padded = pad_sequences(
         seq,
@@ -109,28 +149,28 @@ def analyser_sentiment(texte: str, model, tokenizer, maxlen: int, seuil_pos: flo
         score_brut = float(np.ravel(probs)[0])
         score_pos = (1.0 - score_brut) if inverser_classes else score_brut
         score_neg = 1.0 - score_pos
+        label = "Positif" if score_pos >= seuil_pos else "Négatif"
+        confiance = score_pos if label == "Positif" else score_neg
     else:
-        # Softmax binaire ou multi-classes (par défaut index 0 = Négatif, dernier = Positif)
         exp_p = np.exp(probs - np.max(probs))
         softmax_p = exp_p / np.sum(exp_p)
         if inverser_classes:
             softmax_p = softmax_p[::-1]
         score_neg = float(softmax_p[0])
         score_pos = float(softmax_p[-1])
-        score_brut = score_pos
 
-    if probs.ndim > 0 and probs.size >= 3:
-        idx_max = int(np.argmax(softmax_p))
-        labels = ["Négatif", "Neutre", "Positif"] if probs.size == 3 else [f"Classe {i}" for i in range(probs.size)]
-        label = labels[idx_max]
-        confiance = float(softmax_p[idx_max])
-    else:
-        if score_pos >= seuil_pos:
-            label = "Positif"
-            confiance = score_pos
+        if probs.size >= 3:
+            idx_max = int(np.argmax(softmax_p))
+            labels = (
+                ["Négatif", "Neutre", "Positif"]
+                if probs.size == 3
+                else [f"Classe {i}" for i in range(probs.size)]
+            )
+            label = labels[idx_max]
+            confiance = float(softmax_p[idx_max])
         else:
-            label = "Négatif"
-            confiance = score_neg
+            label = "Positif" if score_pos >= seuil_pos else "Négatif"
+            confiance = score_pos if label == "Positif" else score_neg
 
     return {
         "label": label,
