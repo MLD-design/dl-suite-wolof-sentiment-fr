@@ -1,140 +1,214 @@
+import json
 import os
 import pickle
 import numpy as np
 import streamlit as st
-import tensorflow as tf
 from tensorflow.keras.preprocessing.sequence import pad_sequences
 
-from model_loader import assurer_modele_local
-from ui_theme import afficher_banniere, appliquer_theme_vert_nuit_or
+from model_loader import load_keras_model
+from ui_theme import apply_theme, badge, card_close, card_open, hero
 
 st.set_page_config(
-    page_title="Analyse de Sentiments • Suite DL",
+    page_title="Analyse de Sentiments — Suite DL",
     page_icon="💬",
     layout="wide",
 )
 
-appliquer_theme_vert_nuit_or()
+apply_theme()
 
-MODEL_LOCAL_PATH = "models/sentiment_dl/b_rnn_modele.keras"
+HF_REPO_ID = "MouhamadouLamineDiouf/dl-suite-wolof-sentiment-fr-models"
 MODEL_HF_FILENAME = "sentiment_dl/b_rnn_modele.keras"
+MODEL_LOCAL_PATH = "models/sentiment_dl/b_rnn_modele.keras"
+
 TOKENIZER_CANDIDATES = [
     "models/sentiment_dl/tokenizer_frech_tweets.pkl",
     "models/sentiment_dl/tokenizer_french_tweets.json",
 ]
 
+EXEMPLES_TWEETS = {
+    "Positif": "Franchement super service aujourd'hui, merci beaucoup pour votre aide !",
+    "Négatif": "Vraiment nul, ça bug encore et personne ne répond au support.",
+    "Nuancé / Ironie": "Ouais génial, encore deux heures de retard ce matin...",
+}
 
-@st.cache_resource(show_spinner="Chargement du modèle d'analyse de sentiments...")
-def charger_sentiment():
-  model_path = assurer_modele_local(MODEL_LOCAL_PATH, MODEL_HF_FILENAME)
-  model = tf.keras.models.load_model(model_path)
 
-  tokenizer_path = next(
-      (p for p in TOKENIZER_CANDIDATES if os.path.exists(p)), None
-  )
-  if tokenizer_path is None:
-    raise FileNotFoundError(
-        "Tokenizer Sentiment introuvable dans models/sentiment_dl/."
+class JsonTokenizerWrapper:
+    """Adaptateur minimal si un tokenizer est sauvegardé en JSON."""
+
+    def __init__(self, data: dict):
+        cfg = data.get("config", data)
+        word_index_raw = cfg.get("word_index", {})
+        if isinstance(word_index_raw, str):
+            self.word_index = json.loads(word_index_raw)
+        else:
+            self.word_index = dict(word_index_raw)
+
+        oov_token = cfg.get("oov_token")
+        self.oov_index = self.word_index.get(oov_token) if oov_token else None
+
+    def texts_to_sequences(self, texts):
+        sequences = []
+        for text in texts:
+            tokens = str(text).lower().split()
+            seq = []
+            for tok in tokens:
+                idx = self.word_index.get(tok)
+                if idx is not None:
+                    seq.append(idx)
+                elif self.oov_index is not None:
+                    seq.append(self.oov_index)
+            sequences.append(seq)
+        return sequences
+
+
+@st.cache_resource(show_spinner="Chargement du tokenizer...")
+def load_tokenizer():
+    for path in TOKENIZER_CANDIDATES:
+        if not os.path.exists(path):
+            continue
+        if path.endswith(".pkl"):
+            with open(path, "rb") as f:
+                return pickle.load(f), path
+        if path.endswith(".json"):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return JsonTokenizerWrapper(data), path
+    return None, None
+
+
+@st.cache_resource(show_spinner="Téléchargement et chargement du modèle RNN...")
+def load_sentiment_model():
+    return load_keras_model(
+        repo_id=HF_REPO_ID,
+        filename=MODEL_HF_FILENAME,
+        local_fallback=MODEL_LOCAL_PATH,
     )
 
-  with open(tokenizer_path, "rb") as f:
-    tokenizer = pickle.load(f)
 
-  seq_len = model.input_shape[1]
-  return model, tokenizer, seq_len
-
-
-def analyser_sentiment(model, tokenizer, seq_len: int, texte: str):
-  texte_clean = texte.strip()
-  if not texte_clean:
-    return None
-
-  seq = tokenizer.texts_to_sequences([texte_clean.lower()])
-  padded = pad_sequences(seq, maxlen=seq_len, padding="post", truncating="post")
-  raw = model.predict(padded, verbose=0)[0]
-
-  if len(raw) == 1:
-    score_pos = float(raw[0])
-    score_neg = 1.0 - score_pos
-    label = "Positif" if score_pos >= 0.5 else "Négatif"
-    confiance = max(score_pos, score_neg)
-    return label, confiance, score_pos, score_neg
-
-  idx_max = int(np.argmax(raw))
-  labels = ["Négatif", "Neutre", "Positif"] if len(raw) == 3 else [
-      "Négatif",
-      "Positif",
-  ]
-  label = labels[idx_max] if idx_max < len(labels) else f"Classe {idx_max}"
-  confiance = float(raw[idx_max])
-  score_pos = float(raw[-1])
-  score_neg = float(raw[0])
-  return label, confiance, score_pos, score_neg
+def infer_maxlen(model, default_maxlen: int = 50) -> int:
+    shape = getattr(model, "input_shape", None)
+    if isinstance(shape, list) and shape:
+        shape = shape[0]
+    if isinstance(shape, (tuple, list)) and len(shape) >= 2 and shape[1]:
+        return int(shape[1])
+    return default_maxlen
 
 
-afficher_banniere(
-    titre="Analyse de Sentiments",
-    sous_titre=(
-        "Classification neuronale de la polarité d'un texte avec mise en cache"
-        " locale et Hugging Face Hub."
-    ),
-    kicker="Sentiment • RNN",
+def analyser_sentiment(texte: str, model, tokenizer, maxlen: int, seuil_pos: float = 0.5, inverser_classes: bool = False):
+    seq = tokenizer.texts_to_sequences([texte])
+    padded = pad_sequences(
+        seq,
+        maxlen=maxlen,
+        padding="pre",
+        truncating="pre",
+    )
+    raw = model.predict(padded, verbose=0)
+    probs = np.asarray(raw)[0]
+
+    if probs.ndim == 0 or probs.size == 1:
+        score_brut = float(np.ravel(probs)[0])
+        score_pos = (1.0 - score_brut) if inverser_classes else score_brut
+        score_neg = 1.0 - score_pos
+    else:
+        # Softmax binaire ou multi-classes (par défaut index 0 = Négatif, dernier = Positif)
+        exp_p = np.exp(probs - np.max(probs))
+        softmax_p = exp_p / np.sum(exp_p)
+        if inverser_classes:
+            softmax_p = softmax_p[::-1]
+        score_neg = float(softmax_p[0])
+        score_pos = float(softmax_p[-1])
+        score_brut = score_pos
+
+    if probs.ndim > 0 and probs.size >= 3:
+        idx_max = int(np.argmax(softmax_p))
+        labels = ["Négatif", "Neutre", "Positif"] if probs.size == 3 else [f"Classe {i}" for i in range(probs.size)]
+        label = labels[idx_max]
+        confiance = float(softmax_p[idx_max])
+    else:
+        if score_pos >= seuil_pos:
+            label = "Positif"
+            confiance = score_pos
+        else:
+            label = "Négatif"
+            confiance = score_neg
+
+    return {
+        "label": label,
+        "confiance": confiance,
+        "score_pos": score_pos,
+        "score_neg": score_neg,
+        "raw": np.asarray(raw).tolist(),
+        "seq_len": len(seq[0]) if seq else 0,
+    }
+
+
+hero(
+    tag="SENTIMENT • RNN",
+    title="Analyse de Sentiments — Tweets FR",
+    subtitle="Modèle récurrent chargé depuis Hugging Face Hub avec padding 'pre' aligné sur l'entraînement.",
 )
+
+tokenizer, tok_path = load_tokenizer()
+if tokenizer is None:
+    st.error("Impossible de charger les ressources : Tokenizer introuvable dans models/sentiment_dl/.")
+    st.stop()
 
 try:
-  model, tokenizer, seq_len = charger_sentiment()
+    model = load_sentiment_model()
 except Exception as exc:
-  st.error(f"Impossible de charger les ressources Sentiment : {exc}")
-  st.stop()
+    st.error(f"Impossible de charger le modèle RNN : {exc}")
+    st.stop()
+
+maxlen = infer_maxlen(model, default_maxlen=50)
 
 if "sentiment_texte" not in st.session_state:
-  st.session_state.sentiment_texte = (
-      "Ce projet est vraiment bien structuré et très agréable à utiliser."
-  )
+    st.session_state["sentiment_texte"] = EXEMPLES_TWEETS["Positif"]
 
-st.markdown("**Exemples rapides**")
-ex_cols = st.columns(2)
-with ex_cols[0]:
-  if st.button("Exemple positif", key="ex_sent_pos"):
-    st.session_state.sentiment_texte = (
-        "Service rapide, équipe accueillante et résultat impeccable."
-    )
-with ex_cols[1]:
-  if st.button("Exemple négatif", key="ex_sent_neg"):
-    st.session_state.sentiment_texte = (
-        "Très déçu par la lenteur et les nombreuses erreurs rencontrées."
-    )
+with st.sidebar:
+    st.markdown("### Paramètres d'inférence")
+    seuil_pos = st.slider("Seuil Positif (binaire)", 0.1, 0.9, 0.5, 0.05)
+    inverser_classes = st.checkbox("Inverser l'ordre des classes", value=False)
+    afficher_debug = st.checkbox("Afficher les détails techniques (debug)", value=True)
+    st.caption(f"Tokenizer : `{tok_path}`")
+    st.caption(f"Longueur max détectée : `{maxlen}`")
 
-texte_input = st.text_area(
-    "Texte à analyser",
+card_open("Texte à analyser")
+st.markdown("**Exemples rapides (tweets FR) :**")
+cols = st.columns(len(EXEMPLES_TWEETS))
+for col, (titre, exemple) in zip(cols, EXEMPLES_TWEETS.items()):
+    if col.button(titre, use_container_width=True):
+        st.session_state["sentiment_texte"] = exemple
+
+texte = st.text_area(
+    "Saisis un tweet ou un commentaire en français",
     key="sentiment_texte",
-    height=130,
-    placeholder="Saisis un avis, commentaire ou message...",
+    height=120,
 )
 
-if st.button("Analyser le sentiment", type="primary"):
-  res = analyser_sentiment(model, tokenizer, seq_len, texte_input)
-  if res is None:
-    st.warning("Entre un texte avant de lancer l'analyse.")
-  else:
-    label, confiance, score_pos, score_neg = res
-    st.markdown("### Résultat")
-    m1, m2 = st.columns(2)
-    m1.metric("Polarité détectée", label)
-    m2.metric("Confiance", f"{confiance * 100:.1f}%")
+analyser_btn = st.button("Analyser le sentiment", type="primary", use_container_width=True)
+card_close()
 
-    c1, c2, c3 = st.columns([2.2, 6.3, 1.5])
-    with c1:
-      st.markdown("**Positif**")
-    with c2:
-      st.progress(min(max(score_pos, 0.0), 1.0))
-    with c3:
-      st.markdown(f"{score_pos * 100:.1f}%")
+if analyser_btn:
+    if not texte.strip():
+        st.warning("Entre un texte avant de lancer l'analyse.")
+    else:
+        res = analyser_sentiment(
+            texte=texte,
+            model=model,
+            tokenizer=tokenizer,
+            maxlen=maxlen,
+            seuil_pos=seuil_pos,
+            inverser_classes=inverser_classes,
+        )
 
-    c1, c2, c3 = st.columns([2.2, 6.3, 1.5])
-    with c1:
-      st.markdown("**Négatif**")
-    with c2:
-      st.progress(min(max(score_neg, 0.0), 1.0))
-    with c3:
-      st.markdown(f"{score_neg * 100:.1f}%")
+        card_open("Résultat")
+        badge(f"{res['label'].upper()} • {res['confiance'] * 100:.1f}%")
+        c1, c2 = st.columns(2)
+        c1.metric("Score Positif", f"{res['score_pos'] * 100:.1f}%")
+        c2.metric("Score Négatif", f"{res['score_neg'] * 100:.1f}%")
+
+        if afficher_debug:
+            st.caption(
+                f"Debug — tokens reconnus : {res['seq_len']} | input_shape : {model.input_shape} | raw : {res['raw']}"
+            )
+        card_close()
